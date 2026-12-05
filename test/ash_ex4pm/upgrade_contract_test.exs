@@ -12,7 +12,7 @@ defmodule AshEx4pm.UpgradeContractTest do
 
   @ex4pm_path Path.expand("../ex4pm", File.cwd!())
   # sha256 over sorted {relpath, bytes} of ../ex4pm: mix.exs + lib/** + priv/**
-  @ex4pm_tree_sha256 "b5c29ea4844a9ac9bb67d4463752cc06933e560507116c21e382ae11082436d4"
+  @ex4pm_tree_sha256 "ab247be443704ba4f5f6a4170635c7f6ce05ad5065632338c0814e173ae2bdd0"
 
   defp tree_digest(root) do
     globbed =
