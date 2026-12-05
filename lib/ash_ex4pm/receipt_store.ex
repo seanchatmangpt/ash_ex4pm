@@ -24,5 +24,10 @@ defmodule AshEx4pm.ReceiptStore do
               | {:in_flight, fingerprint()}
               | {:error, term()}
   @callback seal(key(), entry()) :: :ok | {:error, term()}
-  @callback release(key()) :: :ok
+  @doc """
+  Release an in-flight reservation. Only deletes the row when it is still
+  `{:in_flight, fingerprint}` with the given fingerprint; a sealed entry or
+  another claimant's reservation is never touched. Always `:ok`.
+  """
+  @callback release(key(), fingerprint()) :: :ok
 end

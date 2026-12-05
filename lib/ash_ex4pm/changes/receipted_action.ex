@@ -36,7 +36,8 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
        Ash error is returned.
 
   The result carries `Ash.Resource.put_metadata(record, :ash_ex4pm_receipt,
-  map)` with keys `subject`, `operation`, `authority` (authority hash or
+  map)` with keys `subject`, `subject_basis` (`:create | :state |
+  :identity_only`), `operation`, `authority` (authority hash or
   `:none`), `consequence` (sha256 digest), `consequence_term`, `replay`
   (`:fresh | :known_replay`), `standing`, `receipt` (the
   `%Ex4pm.Evidence.Receipt{phase: :outcome}`), `receipt_hash`,
@@ -52,6 +53,11 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
     * `:operation` (required) -- BRCE operation name; `:local` = authority-free
     * `:idempotency_key` -- attribute/argument name, or `fun(changeset) -> key | nil`
     * `:expected_subject` -- static expected subject (context wins)
+    * `:subject_unreadable` -- when the subject re-read is forbidden or
+      not found: `:identity_only` (default; subject = `identity_subject_hash/2`,
+      basis `:identity_only`, never matches an `expected_subject`) or
+      `:refuse` (refused `{:subject_unreadable, :forbidden | :not_found}`).
+      Other read errors always refuse `{:subject_unreadable, error_module}`.
     * `:authority_from` -- as in `BrceGate`
     * `:store` -- `AshEx4pm.ReceiptStore` module (default `AshEx4pm.ReceiptStore.Ets`)
     * `:evidence_store` -- `Ex4pm.Evidence.Store` server (default its registered name)
@@ -66,6 +72,8 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
   layers.
   """
   use Ash.Resource.Change
+
+  require Logger
 
   alias AshEx4pm.Errors.Refused
   alias Ex4pm.Core.Hash
@@ -82,9 +90,13 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
         do: nil,
         else: AshEx4pm.Changes.BrceGate.authority_for(changeset, opts, context)
 
+    # Closed over (not stored in changeset.context): a caller cannot overwrite
+    # the subject re-read options between for_action and the action.
+    run_opts = Keyword.put(opts, :read_opts, read_opts(context))
+
     Ash.Changeset.around_action(
       changeset,
-      fn changeset, callback -> run(changeset, callback, operation, authority, opts) end,
+      fn changeset, callback -> run(changeset, callback, operation, authority, run_opts) end,
       prepend?: true
     )
   end
@@ -96,7 +108,7 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
     state =
       case record do
         nil -> nil
-        record -> Map.take(record, attribute_names(resource))
+        record -> record |> Map.take(attribute_names(resource)) |> visible_only()
       end
 
     Hash.digest(%{
@@ -106,27 +118,57 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
     })
   end
 
+  @doc """
+  Identity-only subject hash: resource + primary key, no state. Used when the
+  persisted state is unreadable to the actor. Never equals a `subject_hash/2`
+  of a readable record.
+  """
+  def identity_subject_hash(resource, primary_key) do
+    Hash.digest(%{resource: resource, primary_key: primary_key, state: :identity_only})
+  end
+
   @doc "The receipt metadata attached to a result, or nil."
   def receipt(record), do: Map.get(record.__metadata__ || %{}, @metadata_key)
 
   defp run(changeset, callback, operation, authority, opts) do
     store = Keyword.get(opts, :store, AshEx4pm.ReceiptStore.Ets)
-    subject = subject_hash(changeset.resource, persisted(changeset))
 
-    with :ok <- check_subject(changeset, opts, subject),
+    with {:ok, subject, basis} <- persisted(changeset, opts),
+         :ok <- check_subject(changeset, opts, subject, basis),
          {:ok, idem} <- idempotency(changeset, opts, operation, store) do
       case idem do
         {:replay, entry} ->
           {:ok, replayed(entry), changeset, %{notifications: []}}
 
         claim ->
-          case execute(changeset, callback, operation, authority, subject, claim, opts) do
+          # Exactly-once release: the try wraps only execute/7, so a raise
+          # releases in the handler and re-raises (the case below is never
+          # reached); a normal :error return releases in the case below.
+          outcome =
+            try do
+              execute(changeset, callback, operation, authority, {subject, basis}, claim, opts)
+            rescue
+              exception ->
+                release(claim, store)
+                reraise exception, __STACKTRACE__
+            catch
+              kind, reason ->
+                release(claim, store)
+                :erlang.raise(kind, reason, __STACKTRACE__)
+            end
+
+          case outcome do
             {:ok, _result, _changeset, _instructions} = ok ->
               ok
 
             {:error, _} = error ->
               release(claim, store)
               error
+
+            # Mutation committed but its outcome receipt did not persist: the
+            # claim stays so a retry is refused in-flight, never double-written.
+            {:retain, error} ->
+              {:error, error}
           end
       end
     end
@@ -134,21 +176,64 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
 
   # -- subject ---------------------------------------------------------------
 
-  defp persisted(%{action_type: :create}), do: nil
+  # Re-read under the caller's actor/tenant (never bypassing policies; options closed over in change/3).
+  # Forbidden / not-found degrade to an identity-only subject unless the
+  # :subject_unreadable option is :refuse. Returns {:ok, subject, basis}.
+  defp persisted(%{action_type: :create} = changeset, _opts),
+    do: {:ok, subject_hash(changeset.resource, nil), :create}
 
-  defp persisted(changeset) do
-    primary_key = Ash.Resource.Info.primary_key(changeset.resource)
-    pk = Map.new(primary_key, &{&1, Map.get(changeset.data, &1)})
+  defp persisted(changeset, opts) do
+    read_opts = Keyword.fetch!(opts, :read_opts)
+    pk = identity_pk(changeset)
+    mode = Keyword.get(opts, :subject_unreadable, :identity_only)
 
-    case Ash.get(changeset.resource, pk, domain: changeset.domain, authorize?: false) do
-      {:ok, record} -> record
-      {:error, _} -> nil
+    case Ash.get(changeset.resource, pk, [domain: changeset.domain] ++ read_opts) do
+      {:ok, %{} = record} ->
+        {:ok, subject_hash(changeset.resource, record), :state}
+
+      {:ok, nil} ->
+        unreadable(changeset, mode, :not_found)
+
+      {:error, error} ->
+        case classify(error) do
+          nil -> refuse({:subject_unreadable, error.__struct__})
+          kind -> unreadable(changeset, mode, kind)
+        end
     end
   end
 
-  defp check_subject(changeset, opts, actual) do
+  defp unreadable(_changeset, :refuse, kind), do: refuse({:subject_unreadable, kind})
+
+  defp unreadable(changeset, _mode, _kind),
+    do: {:ok, identity_subject_hash(changeset.resource, identity_pk(changeset)), :identity_only}
+
+  defp identity_pk(changeset) do
+    primary_key = Ash.Resource.Info.primary_key(changeset.resource)
+    Map.new(primary_key, &{&1, Map.get(changeset.data, &1)})
+  end
+
+  defp classify(%Ash.Error.Forbidden{}), do: :forbidden
+  defp classify(%Ash.Error.Query.NotFound{}), do: :not_found
+  defp classify(%Ash.Error.Forbidden.Policy{}), do: :forbidden
+
+  defp classify(%{errors: errors}) when is_list(errors) do
+    errors |> Enum.map(&classify/1) |> Enum.find(& &1)
+  end
+
+  defp classify(_), do: nil
+
+  # The subject re-read ALWAYS authorizes: a caller-supplied bypass flag
+  # on the action must never widen what enters the subject hash, so hidden
+  # (field-policy forbidden) attributes stay out of it. An unreadable subject
+  # degrades to identity-only (or refuses) in persisted/2.
+  defp read_opts(context) do
+    [actor: context.actor, tenant: context.tenant, authorize?: true]
+  end
+
+  defp check_subject(changeset, opts, actual, basis) do
     case changeset.context[:expected_subject] || Keyword.get(opts, :expected_subject) do
       nil -> :ok
+      expected when basis == :identity_only -> refuse({:stale_subject, expected, actual})
       ^actual -> :ok
       expected -> refuse({:stale_subject, expected, actual})
     end
@@ -183,6 +268,9 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
 
           {:error, :receipt_store_unavailable} ->
             refuse({:receipt_store_unavailable, store})
+
+          {:error, reason} ->
+            refuse({:receipt_store_error, store, reason})
         end
     end
   end
@@ -216,7 +304,7 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
 
   defp stringify(map), do: Map.new(map, fn {k, v} -> {to_string(k), v} end)
 
-  defp release({:claimed, _key, store_key, _fp}, store), do: store.release(store_key)
+  defp release({:claimed, _key, store_key, fp}, store), do: store.release(store_key, fp)
   defp release(_claim, _store), do: :ok
 
   defp replayed(%{result: result, receipt: meta}) do
@@ -235,7 +323,7 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
 
   # -- DO --------------------------------------------------------------------
 
-  defp execute(changeset, callback, operation, authority, subject, claim, opts) do
+  defp execute(changeset, callback, operation, authority, {subject, basis}, claim, opts) do
     slot = {__MODULE__, make_ref()}
     evidence_store = Keyword.get(opts, :evidence_store, Store)
 
@@ -252,25 +340,71 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
 
     metadata = %{resource: inspect(changeset.resource), action: changeset.action.name}
 
-    outcome =
-      if operation == :local do
-        local_execute(subject, fun, evidence_store, metadata)
-      else
-        BRCE.execute(subject, operation, authority, fun,
-          store: evidence_store,
-          metadata: metadata
-        )
-      end
+    # The slot is deleted in `after`, so a raise/throw out of the BRCE or local
+    # path never leaks the stashed result into the process dictionary.
+    {outcome, stashed} =
+      try do
+        outcome =
+          if operation == :local do
+            local_execute(subject, fun, evidence_store, metadata)
+          else
+            BRCE.execute(subject, operation, authority, fun,
+              store: evidence_store,
+              metadata: metadata
+            )
+          end
 
-    stashed = Process.delete(slot)
+        {outcome, Process.get(slot)}
+      after
+        Process.delete(slot)
+      end
 
     case outcome do
       {:ok, %{result: consequence, pending: pending, receipt: receipt}} ->
         {result, new_changeset, instructions} = stashed
-        meta = receipt_metadata(operation, subject, consequence, pending, receipt, claim)
-        seal(claim, result, meta, Keyword.get(opts, :store, AshEx4pm.ReceiptStore.Ets))
+        meta = receipt_metadata(operation, {subject, basis}, consequence, pending, receipt, claim)
+        store = Keyword.get(opts, :store, AshEx4pm.ReceiptStore.Ets)
 
-        {:ok, Ash.Resource.put_metadata(result, @metadata_key, meta), new_changeset, instructions}
+        case seal(claim, result, meta, store) do
+          :ok ->
+            {:ok, Ash.Resource.put_metadata(result, @metadata_key, meta), new_changeset,
+             instructions}
+
+          {:error, reason} ->
+            # The mutation already ran; a replay of this key can no longer be
+            # answered from the ledger. Release the claim and surface a typed
+            # refusal instead of reporting an unsealed success.
+            Logger.error(
+              "ReceiptedAction seal failed (#{inspect(reason)}) for #{inspect(claim_key(claim))}; " <>
+                "claim released by caller, mutation had already executed"
+            )
+
+            # The claim is released exactly once, by run/5 on this error return.
+            refuse({:receipt_seal_failed, reason})
+        end
+
+      # Pending receipt could not be persisted: BRCE refused before `fun` ran,
+      # nothing was committed, so the claim is released by run/5.
+      {:error, %Ex4pm.Refusal{code: :pending_receipt_persistence_failed} = refusal} ->
+        {:error,
+         Refused.exception(
+           reason: {:receipt_persistence_failed, refusal.code},
+           refusal: refusal
+         )}
+
+      # Outcome receipt could not be persisted AFTER `fun` committed: keep the
+      # claim so a retry cannot double-write (run/5 skips release for :retain).
+      {:error, %Ex4pm.Refusal{code: :outcome_receipt_persistence_failed} = refusal} ->
+        Logger.error(
+          "ReceiptedAction outcome receipt persistence failed for #{inspect(claim_key(claim))}; " <>
+            "mutation already executed, idempotency claim retained"
+        )
+
+        {:retain,
+         Refused.exception(
+           reason: {:receipt_persistence_failed, refusal.code},
+           refusal: refusal
+         )}
 
       {:error, %Ex4pm.Refusal{} = refusal} ->
         {:error, Refused.exception(reason: {:authority_refused, refusal.code}, refusal: refusal)}
@@ -291,25 +425,70 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
   # admission is consulted; nothing consequential is being authorized).
   defp local_execute(subject, fun, store, metadata) do
     pending = Receipt.pending(subject, :local, nil, metadata)
-    {:ok, _} = Store.put(pending, store)
 
-    try do
-      result = fun.()
-      outcome = Receipt.outcome(pending, result, :alive, Map.put(metadata, :result, :ok))
-      {:ok, _} = Store.put(outcome, store)
-      {:ok, %{result: result, pending: pending, receipt: outcome}}
-    catch
-      kind, reason ->
-        outcome =
-          Receipt.outcome(
-            pending,
-            %{kind: kind, reason: inspect(reason)},
-            :blocked,
-            Map.put(metadata, :result, :caught)
-          )
+    with :ok <- persist_local(pending, store, :pending_receipt_persistence_failed) do
+      try do
+        result = fun.()
+        outcome = Receipt.outcome(pending, result, :alive, Map.put(metadata, :result, :ok))
 
-        {:ok, _} = Store.put(outcome, store)
-        {:error, %{error: {kind, reason}, pending: pending, receipt: outcome}}
+        with :ok <- persist_local(outcome, store, :outcome_receipt_persistence_failed) do
+          {:ok, %{result: result, pending: pending, receipt: outcome}}
+        end
+      rescue
+        exception ->
+          failure = %{exception: Exception.message(exception), module: exception.__struct__}
+
+          outcome =
+            Receipt.outcome(pending, failure, :blocked, Map.put(metadata, :result, :exception))
+
+          with :ok <- persist_local(outcome, store, :outcome_receipt_persistence_failed) do
+            {:error, %{error: exception, pending: pending, receipt: outcome}}
+          end
+      catch
+        kind, reason ->
+          outcome =
+            Receipt.outcome(
+              pending,
+              %{kind: kind, reason: inspect(reason)},
+              :blocked,
+              Map.put(metadata, :result, :caught)
+            )
+
+          with :ok <- persist_local(outcome, store, :outcome_receipt_persistence_failed) do
+            {:error, %{error: {kind, reason}, pending: pending, receipt: outcome}}
+          end
+      end
+    end
+  end
+
+  # Mirrors BRCE's persist/3: a failing store yields a typed refusal, never a
+  # MatchError (which the surrounding rescue would misattribute to `fun`).
+  defp persist_local(receipt, store, code) do
+    result =
+      try do
+        Store.put(receipt, store)
+      rescue
+        exception -> {:error, {:exception, exception.__struct__, Exception.message(exception)}}
+      catch
+        kind, reason -> {:error, {kind, reason}}
+      end
+
+    case result do
+      {:ok, _} ->
+        :ok
+
+      other ->
+        {:error,
+         Ex4pm.Refusal.new(code, "receipt persistence failed; standing cannot advance",
+           details: %{
+             phase: receipt.phase,
+             receipt_hash: receipt.hash,
+             subject_hash: receipt.subject_hash,
+             operation: receipt.operation,
+             do_attempted: receipt.phase == :outcome,
+             reason: inspect(other)
+           }
+         )}
     end
   end
 
@@ -325,7 +504,7 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
     }
   end
 
-  defp receipt_metadata(operation, subject, consequence, pending, receipt, claim) do
+  defp receipt_metadata(operation, {subject, basis}, consequence, pending, receipt, claim) do
     {key, fingerprint} =
       case claim do
         {:claimed, key, _store_key, fingerprint} -> {key, fingerprint}
@@ -334,6 +513,7 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
 
     %{
       subject: subject,
+      subject_basis: basis,
       operation: operation,
       authority: receipt.authority_hash || :none,
       consequence: receipt.artifact_hash,
@@ -354,8 +534,26 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
 
   defp seal(_claim, _result, _meta, _store), do: :ok
 
+  defp claim_key({:claimed, key, _store_key, _fp}), do: key
+  defp claim_key(_), do: nil
+
   defp refuse(reason), do: {:error, Refused.exception(reason: reason)}
 
-  defp attribute_names(resource),
-    do: resource |> Ash.Resource.Info.attributes() |> Enum.map(& &1.name)
+  # Fields hidden from the actor (or not loaded) must not influence the hash.
+  defp visible_only(state) do
+    state
+    |> Enum.reject(fn {_k, v} ->
+      match?(%Ash.ForbiddenField{}, v) or match?(%Ash.NotLoaded{}, v)
+    end)
+    |> Map.new()
+  end
+
+  # Non-public and sensitive attributes never enter the hash, even when the
+  # actor can read them (consistent with BrceGate.protected_fields/1).
+  defp attribute_names(resource) do
+    resource
+    |> Ash.Resource.Info.attributes()
+    |> Enum.filter(&(&1.public? == true and &1.sensitive? != true))
+    |> Enum.map(& &1.name)
+  end
 end

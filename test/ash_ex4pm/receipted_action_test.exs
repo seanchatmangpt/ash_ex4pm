@@ -163,5 +163,115 @@ defmodule AshEx4pm.Changes.ReceiptedActionTest do
     assert updated.label == wanted
     assert ReceiptedAction.receipt(updated).subject == current_subject
     assert Ash.get!(ReceiptedResource, record.id, authorize?: false).label == wanted
+    assert ReceiptedAction.receipt(updated).subject_basis == :state
+  end
+
+  describe "unreadable subject (ReadGatedResource)" do
+    alias AshEx4pm.Test.ReadGatedResource
+
+    @reader %{capabilities: [:do], can_read: true, can_write: true}
+    @writer %{capabilities: [:do], can_read: false, can_write: true}
+
+    defp gated!(secret \\ "s0") do
+      ReadGatedResource
+      |> Ash.Changeset.for_create(:create, %{label: label(), secret: secret}, actor: @reader)
+      |> Ash.create!()
+    end
+
+    defp gated_update(record, action, params, opts) do
+      record |> Ash.Changeset.for_update(action, params, opts) |> Ash.update()
+    end
+
+    test "readable actor yields a :state subject" do
+      record = gated!()
+      assert {:ok, updated} = gated_update(record, :relabel, %{label: label()}, actor: @reader)
+      meta = ReceiptedAction.receipt(updated)
+      assert meta.subject_basis == :state
+      assert meta.subject == ReceiptedAction.subject_hash(ReadGatedResource, record)
+    end
+
+    test "write-only actor degrades to identity-only, independent of hidden state" do
+      record = gated!()
+      identity = ReceiptedAction.identity_subject_hash(ReadGatedResource, %{id: record.id})
+
+      assert {:ok, updated} = gated_update(record, :relabel, %{label: label()}, actor: @writer)
+      meta = ReceiptedAction.receipt(updated)
+      assert meta.subject_basis == :identity_only
+      assert meta.subject == identity
+
+      assert {:ok, changed} = gated_update(updated, :set_secret, %{secret: "s1"}, actor: @writer)
+
+      assert {:ok, again} = gated_update(changed, :relabel, %{label: label()}, actor: @writer)
+      assert ReceiptedAction.receipt(again).subject == identity
+    end
+
+    test "authorize?: false with nil actor admits :local update and destroy as identity-only" do
+      record = gated!()
+
+      assert {:ok, updated} =
+               gated_update(record, :local_relabel, %{label: label()}, authorize?: false)
+
+      assert ReceiptedAction.receipt(updated).subject_basis == :identity_only
+
+      assert {:ok, destroyed} =
+               updated
+               |> Ash.Changeset.for_destroy(:local_destroy, %{}, authorize?: false)
+               |> Ash.destroy(return_destroyed?: true)
+
+      assert ReceiptedAction.receipt(destroyed).subject_basis == :identity_only
+      assert Ash.get(ReadGatedResource, record.id, actor: @reader) |> elem(0) == :error
+    end
+
+    test ":refuse option refuses typed before mutation" do
+      record = gated!()
+      new = label()
+
+      assert {:subject_unreadable, :forbidden} =
+               refusal_reason(
+                 gated_update(record, :strict_relabel, %{label: new}, actor: @writer)
+               )
+
+      assert Ash.get!(ReadGatedResource, record.id, authorize?: false).label == record.label
+    end
+
+    test "readable actor: hidden :secret-class attribute cannot alter the :state subject" do
+      record = gated!()
+      before_hash = ReceiptedAction.subject_hash(ReadGatedResource, record)
+
+      assert {:ok, hidden_changed} =
+               gated_update(record, :set_hidden_secret, %{hidden_secret: "h1"}, actor: @reader)
+
+      assert hidden_changed.hidden_secret == "h1"
+      assert ReceiptedAction.subject_hash(ReadGatedResource, hidden_changed) == before_hash
+
+      assert {:ok, relabeled} =
+               gated_update(hidden_changed, :relabel, %{label: label()}, actor: @reader)
+
+      meta = ReceiptedAction.receipt(relabeled)
+      assert meta.subject_basis == :state
+      assert meta.subject == before_hash
+
+      # non-vacuity: a public attribute change does alter the hash
+      assert {:ok, public_changed} =
+               gated_update(hidden_changed, :set_secret, %{secret: "p1"}, actor: @reader)
+
+      refute ReceiptedAction.subject_hash(ReadGatedResource, public_changed) == before_hash
+    end
+
+    test "expected_subject never matches an identity-only subject" do
+      record = gated!()
+      identity = ReceiptedAction.identity_subject_hash(ReadGatedResource, %{id: record.id})
+      state = ReceiptedAction.subject_hash(ReadGatedResource, record)
+
+      for expected <- [identity, state] do
+        assert {:stale_subject, ^expected, ^identity} =
+                 refusal_reason(
+                   gated_update(record, :relabel, %{label: label()},
+                     actor: @writer,
+                     context: %{expected_subject: expected}
+                   )
+                 )
+      end
+    end
   end
 end

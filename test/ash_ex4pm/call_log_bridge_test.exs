@@ -21,22 +21,31 @@ defmodule AshEx4pm.CallLogBridgeTest do
   # [:ex4pm, :engine, :call, :stop] per engine call (single CallLog.wrap in
   # Ex4pm.Engine.Ferroplan.run_admitted/4), and direct bridge ingests emit none.
   defp await(bridge, n) do
-    Enum.reduce_while(1..100, nil, fn _, _ ->
-      s = CallLogBridge.stats(bridge)
+    poll(bridge, n, System.monotonic_time(:millisecond) + 5_000)
+  end
 
-      if s.ingested + s.duplicates + s.refused >= n and s.telemetry >= 1,
-        do: {:halt, s},
-        else:
-          (
-            Process.sleep(20)
-            {:cont, nil}
-          )
-    end)
+  defp poll(bridge, n, deadline) do
+    s = CallLogBridge.stats(bridge)
+
+    cond do
+      s.ingested + s.duplicates + s.refused >= n and s.telemetry >= 1 ->
+        s
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        flunk("bridge did not reach #{n} handled events within budget: #{inspect(s)}")
+
+      true ->
+        receive do
+        after
+          5 -> poll(bridge, n, deadline)
+        end
+    end
   end
 
   test "real ferroplan call emits telemetry, a valid envelope, and is ingested", %{bridge: b} do
     ref = make_ref()
     me = self()
+    on_exit(fn -> :telemetry.detach({ref, :probe}) end)
 
     :telemetry.attach(
       {ref, :probe},
@@ -94,10 +103,14 @@ defmodule AshEx4pm.CallLogBridgeTest do
     assert {:ok, %{"solved" => true}} =
              FerroplanRuntime.plan(@domain, @problem, %{}, call_log: false)
 
-    Process.sleep(200)
+    # Telemetry handlers run in the calling process, so any cast to the bridge was
+    # sent before plan/4 returned; the GenServer.call inside stats/1 is ordered
+    # after it. No wait needed.
     assert CallLog.events() == []
     assert CallLogBridge.calls(b) == []
-    assert CallLogBridge.stats(b).ingested == 0
+    stats = CallLogBridge.stats(b)
+    assert stats.ingested == 0
+    assert stats.telemetry == 0
   end
 
   test "telemetry handler is detached on terminate" do
