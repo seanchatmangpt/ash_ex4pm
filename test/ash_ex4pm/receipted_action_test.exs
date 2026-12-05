@@ -110,6 +110,38 @@ defmodule AshEx4pm.Changes.ReceiptedActionTest do
     assert count(l) == 1
   end
 
+  test "unauthorized actor replaying an existing idempotency key is refused" do
+    l = label()
+    key = "req-" <> l
+    assert {:ok, _first} = create(%{label: l, request_id: key}, @capable)
+    assert count(l) == 1
+
+    assert {:authority_refused, :authority_denied} =
+             refusal_reason(create(%{label: l, request_id: key}, %{capabilities: []}))
+
+    assert {:authority_refused, :authority_denied} =
+             refusal_reason(create(%{label: l, request_id: key}, nil))
+
+    assert count(l) == 1
+  end
+
+  test "idempotency keys are scoped by actor and authority" do
+    l = label()
+    key = "req-" <> l
+    actor_a = %{id: :actor_a, capabilities: [:do]}
+    actor_b = %{id: :actor_b, capabilities: [:do]}
+    broader_authority = %{id: :actor_a, capabilities: [:do, :extra]}
+
+    assert {:ok, first} = create(%{label: l, request_id: key}, actor_a)
+    assert {:ok, second} = create(%{label: l, request_id: key}, actor_b)
+    assert {:ok, third} = create(%{label: l, request_id: key}, broader_authority)
+
+    assert count(l) == 3
+    assert length(Enum.uniq([first.id, second.id, third.id])) == 3
+    assert ReceiptedAction.receipt(second).replay == :fresh
+    assert ReceiptedAction.receipt(third).replay == :fresh
+  end
+
   test "operation :local succeeds without an actor and is receipted authority-free" do
     l = label()
 

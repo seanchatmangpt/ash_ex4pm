@@ -130,12 +130,18 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
   @doc "The receipt metadata attached to a result, or nil."
   def receipt(record), do: Map.get(record.__metadata__ || %{}, @metadata_key)
 
+  @doc false
+  def idempotency_store_key(resource, action_name, key, scope) do
+    {resource, action_name, Hash.digest(scope), key}
+  end
+
   defp run(changeset, callback, operation, authority, opts) do
     store = Keyword.get(opts, :store, AshEx4pm.ReceiptStore.Ets)
 
     with {:ok, subject, basis} <- persisted(changeset, opts),
          :ok <- check_subject(changeset, opts, subject, basis),
-         {:ok, idem} <- idempotency(changeset, opts, operation, store) do
+         :ok <- check_authority(operation, authority),
+         {:ok, idem} <- idempotency(changeset, opts, operation, authority, store) do
       case idem do
         {:replay, entry} ->
           {:ok, replayed(entry), changeset, %{notifications: []}}
@@ -239,16 +245,30 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
     end
   end
 
+  defp check_authority(:local, _authority), do: :ok
+
+  defp check_authority(operation, authority) do
+    case BRCE.admit(authority, operation) do
+      :ok ->
+        :ok
+
+      {:error, %Ex4pm.Refusal{} = refusal} ->
+        {:error, Refused.exception(reason: {:authority_refused, refusal.code}, refusal: refusal)}
+    end
+  end
+
   # -- idempotency -----------------------------------------------------------
 
-  defp idempotency(changeset, opts, operation, store) do
+  defp idempotency(changeset, opts, operation, authority, store) do
     case idempotency_key(changeset, Keyword.get(opts, :idempotency_key)) do
       nil ->
         {:ok, :no_key}
 
       key ->
-        fingerprint = fingerprint(changeset, operation)
-        store_key = {changeset.resource, changeset.action.name, key}
+        read_opts = Keyword.fetch!(opts, :read_opts)
+        scope = %{actor: read_opts[:actor], tenant: read_opts[:tenant], authority: authority}
+        fingerprint = fingerprint(changeset, operation, scope)
+        store_key = idempotency_store_key(changeset.resource, changeset.action.name, key, scope)
 
         case store.reserve(store_key, fingerprint) do
           :reserved ->
@@ -281,7 +301,7 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
   defp idempotency_key(changeset, name) when is_atom(name),
     do: Ash.Changeset.get_argument_or_attribute(changeset, name)
 
-  defp fingerprint(changeset, operation) do
+  defp fingerprint(changeset, operation, scope) do
     primary_key = Ash.Resource.Info.primary_key(changeset.resource)
 
     identity =
@@ -294,6 +314,9 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
       resource: changeset.resource,
       action: changeset.action.name,
       operation: operation,
+      actor: scope.actor,
+      tenant: scope.tenant,
+      authority: scope.authority,
       subject: %{resource: changeset.resource, primary_key: identity},
       input: %{
         params: stringify(changeset.params || %{}),

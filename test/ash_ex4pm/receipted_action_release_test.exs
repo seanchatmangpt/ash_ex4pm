@@ -322,9 +322,18 @@ defmodule AshEx4pm.Changes.ReceiptedActionReleaseTest do
         do: Ets.release(store_key, fp)
   end
 
+  defp store_key_for(resource, action, key, authority \\ %{capabilities: [:do]}) do
+    AshEx4pm.Changes.ReceiptedAction.idempotency_store_key(
+      resource,
+      action,
+      key,
+      %{actor: %{capabilities: [:do]}, tenant: nil, authority: authority}
+    )
+  end
+
   test "pending-receipt persistence failure: nothing ran, claim released" do
     key = unique_key()
-    store_key = {PendingFailResource, :create, key}
+    store_key = store_key_for(PendingFailResource, :create, key)
     on_exit(fn -> drop_claim(store_key) end)
 
     result = create(PendingFailResource, :create, key)
@@ -337,7 +346,7 @@ defmodule AshEx4pm.Changes.ReceiptedActionReleaseTest do
 
   test "outcome-receipt persistence failure: mutation committed, claim retained, retry refused" do
     key = unique_key()
-    store_key = {OutcomeFailResource, :create, key}
+    store_key = store_key_for(OutcomeFailResource, :create, key)
     on_exit(fn -> drop_claim(store_key) end)
 
     result = create(OutcomeFailResource, :create, key)
@@ -355,7 +364,7 @@ defmodule AshEx4pm.Changes.ReceiptedActionReleaseTest do
 
   test "local operation: outcome-persist failure is a typed refusal, claim retained" do
     key = unique_key()
-    store_key = {OutcomeFailResource, :create_local, key}
+    store_key = store_key_for(OutcomeFailResource, :create_local, key, nil)
     on_exit(fn -> drop_claim(store_key) end)
 
     result = create(OutcomeFailResource, :create_local, key)
@@ -368,7 +377,7 @@ defmodule AshEx4pm.Changes.ReceiptedActionReleaseTest do
 
   test "a raise inside the claimed section releases the claim exactly once" do
     key = "req-" <> Integer.to_string(System.unique_integer([:positive]))
-    store_key = {SealRaiseResource, :create, key}
+    store_key = store_key_for(SealRaiseResource, :create, key)
     on_exit(fn -> drop_claim(store_key) end)
 
     result =
@@ -394,7 +403,7 @@ defmodule AshEx4pm.Changes.ReceiptedActionReleaseTest do
 
   test "seal failure releases the claim once: a retry's live claim survives" do
     key = "req-" <> Integer.to_string(System.unique_integer([:positive]))
-    store_key = {SealFailResource, :create, key}
+    store_key = store_key_for(SealFailResource, :create, key)
 
     # The table is :protected (owner-only writes): cleanup goes through release/2
     # with whatever fingerprint is still in flight for this key.
