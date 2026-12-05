@@ -6,10 +6,12 @@ object-type schemas and optional realtime fan-out. Takes about 15 minutes.
 
 ## Before you start
 
-- Elixir ~> 1.17, Ash ~> 3.0, and `{:ash_ex4pm, "~> 26.10"}` in `deps`
-  (see `mix.exs` in the ash_ex4pm repo).
-- ex4pm is pinned exactly: `{:ex4pm, "== 26.10.1"}` — its CalVer patch
-  component is contract-bearing (`mix.exs`, `deps/`).
+- Elixir ~> 1.17, Ash ~> 3.0, and `{:ash_ex4pm, "~> 26.11"}` in `deps`
+  (current package version 26.11.10; see `mix.exs` and `README.md`).
+- ex4pm is pinned exactly: `{:ex4pm, "== 26.11.10", path: "../ex4pm", override: true}`
+  (currently consumed as a sibling path dependency while `ex4pm` 26.11.10
+  awaits Hex release; `SWAP_TO_HEX_ON_RELEASE` in `mix.exs`) — its CalVer
+  patch component is contract-bearing.
 
 ## 1. Declare the resource
 

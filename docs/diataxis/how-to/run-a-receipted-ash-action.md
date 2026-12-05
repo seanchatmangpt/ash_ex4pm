@@ -55,16 +55,28 @@ All verified against `lib/ash_ex4pm/changes/receipted_action.ex`:
   `authority: :none`.
 - `:idempotency_key` — an attribute/argument name (read via
   `Ash.Changeset.get_argument_or_attribute/2`), or a
-  `fun(changeset) -> key | nil`. With a key present:
-  - same key + same fingerprint of a sealed entry returns the sealed
-    result with metadata `replay: :known_replay` — the mutation does not
-    re-run;
-  - same key + different fingerprint is refused
+  `fun(changeset) -> key | nil`. Authority admission (`BRCE.admit/2`,
+  unless `operation: :local`) runs **before** idempotency reservation or
+  replay, so an unauthorized caller is refused before replaying an
+  existing key. Store keys and fingerprints are scoped by
+  `%{actor, tenant, authority}` (`idempotency_store_key/4`). With a key
+  present:
+  - same key + same scope + same fingerprint of a sealed entry returns
+    the sealed result with metadata `replay: :known_replay` — the
+    mutation does not re-run;
+  - same key + same scope + different fingerprint is refused
     `{:idempotency_conflict, key}` before mutation;
-  - same key still in flight is refused `{:idempotency_in_flight, key}`.
+  - same key + same scope still in flight is refused
+    `{:idempotency_in_flight, key}`.
 - `:expected_subject` — static expected subject hash; context
   `:expected_subject` wins over the option. A mismatch is refused
   `{:stale_subject, expected, actual}`.
+- `:subject_unreadable` — when re-reading the persisted subject on
+  update/destroy returns forbidden or not found: `:identity_only`
+  (default; computes `identity_subject_hash/2`, never matches an
+  `expected_subject`) or `:refuse` (refuses
+  `{:subject_unreadable, :forbidden | :not_found}`). Other read errors
+  always refuse `{:subject_unreadable, error_module}`.
 - `:authority_from` — `fun(changeset) -> authority map`. Default derives
   authority from the actor: actor's `:capabilities` field becomes
   `%{capabilities: [...]}`; anything else is `%{}` (shared with
@@ -76,32 +88,48 @@ All verified against `lib/ash_ex4pm/changes/receipted_action.ex`:
 
 ### Start the receipt store
 
-`AshEx4pm.ReceiptStore.Ets` is a GenServer owning a named public ETS
-table; the atomic reservation is `:ets.insert_new/2` from the caller's
-process. Add it to your supervision tree:
+`AshEx4pm.ReceiptStore.Ets` is a GenServer owning a named `:protected` ETS
+table (default name `AshEx4pm.ReceiptStore.Ets`). All mutations
+(`reserve/2,3`, `seal/2,3`, `release/2,3`) are serialized through the
+owner GenServer, making reservation atomic and `seal` a
+compare-and-swap against a matching `:in_flight` fingerprint. In-flight
+reservations carry a TTL (`:in_flight_ttl_ms` / app env
+`:receipt_in_flight_ttl_ms`, default `300_000`), a caller `:DOWN`
+monitor, a periodic `:reap` timer, and takeover on expired `reserve`;
+sealed rows never expire. Add `AshEx4pm.Supervisor` (which supervises
+both `AshEx4pm.ReceiptStore.Ets` and `AshEx4pm.Evidence.RealtimeBridge`)
+or `AshEx4pm.ReceiptStore.Ets` directly to your supervision tree:
 
 ```elixir
 children = [
-  AshEx4pm.ReceiptStore.Ets
+  AshEx4pm.Supervisor
+  # or directly: AshEx4pm.ReceiptStore.Ets
 ]
 ```
 
-If the owner is not running, callbacks return
-`{:error, :receipt_store_unavailable}` and a keyed action refuses with
-`{:receipt_store_unavailable, store}` rather than raising
-(`lib/ash_ex4pm/receipt_store/ets.ex`, `lib/ash_ex4pm/errors/refused.ex`).
+If the owner is not running, `reserve`/`seal` return
+`{:error, :receipt_store_unavailable}` (`release/2` always returns `:ok`)
+and a keyed action refuses with `{:receipt_store_unavailable, store}`
+rather than raising (`lib/ash_ex4pm/receipt_store/ets.ex`,
+`lib/ash_ex4pm/supervisor.ex`, `lib/ash_ex4pm/errors/refused.ex`).
 
 ### Refusals
 
 All refusals surface as `AshEx4pm.Errors.Refused` (class `:forbidden`):
 
-- `{:authority_refused, code}` — BRCE admission refused
-- `{:idempotency_conflict, key}`
-- `{:idempotency_in_flight, key}`
-- `{:stale_subject, expected, actual}`
-- `{:receipt_store_unavailable, store}`
+- `{:authority_refused, code}` — BRCE admission refused (`refusal` holds `%Ex4pm.Refusal{}`)
+- `{:idempotency_conflict, key}` — same scoped key, different fingerprint
+- `{:idempotency_in_flight, key}` — same scoped key and fingerprint still running
+- `{:stale_subject, expected, actual}` — expected subject mismatch (or `:identity_only` subject)
+- `{:subject_unreadable, :forbidden | :not_found | error_module}`
+- `{:receipt_store_unavailable, store}` — idempotency ledger not running
+- `{:receipt_store_error, store, reason}` — unexpected store reserve error
+- `{:receipt_seal_failed, reason}` — mutation ran, but `store.seal/2` failed (claim released)
+- `{:receipt_persistence_failed, code}` — `:pending_receipt_persistence_failed` (before mutation) or `:outcome_receipt_persistence_failed` (after mutation; claim retained)
+- `{:mutation_failed, other}` — non-exception callback error term
 
-(`lib/ash_ex4pm/errors/refused.ex`.)
+(`lib/ash_ex4pm/errors/refused.ex`,
+`lib/ash_ex4pm/changes/receipted_action.ex`.)
 
 ### Known boundary
 

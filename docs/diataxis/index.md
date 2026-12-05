@@ -1,6 +1,6 @@
 # AshEx4pm Diátaxis
 
-AshEx4pm 26.10.3 — the Ash projection layer for ex4pm process evidence,
+AshEx4pm 26.11.10 — the Ash projection layer for ex4pm process evidence,
 admitted runtime capabilities, wasm4pm analysis, ferroplan planning, and
 receipted Ash actions.
 
@@ -34,8 +34,8 @@ Every claim in this docs set is checked against the shipped modules:
 - Analytical-run resource: `lib/ash_ex4pm/engine_run.ex`
 - Evidence pack (vendored + rendered): `lib/ash_ex4pm/evidence/`,
   `priv/ggen/vendor/`
-- Receipt idempotency ledger: `lib/ash_ex4pm/receipt_store.ex`,
-  `lib/ash_ex4pm/receipt_store/ets.ex`
+- Receipt idempotency ledger and supervisor: `lib/ash_ex4pm/receipt_store.ex`,
+  `lib/ash_ex4pm/receipt_store/ets.ex`, `lib/ash_ex4pm/supervisor.ex`
 - Call-log bridge: `lib/ash_ex4pm/call_log_bridge.ex`
 - Generation task: `lib/mix/tasks/ash_ex4pm.ggen.sync.ex`
 
@@ -51,7 +51,9 @@ Every claim in this docs set is checked against the shipped modules:
 ## See Also (external sibling repositories)
 
 - ex4pm `docs/README.md` (`~/ex4pm`) — the core engine AshEx4pm wraps;
-  this repo pins `{:ex4pm, "== 26.10.1"}` (see `mix.exs` — the exact pin
-  exists because ex4pm's third CalVer component carries contract changes).
+  this repo pins `{:ex4pm, "== 26.11.10", path: "../ex4pm", override: true}`
+  (sibling path dep while `ex4pm` 26.11.10 awaits Hex release; `SWAP_TO_HEX_ON_RELEASE`
+  in `mix.exs` — the exact pin exists because ex4pm's third CalVer component
+  carries contract changes).
 - beam4pm `docs/diataxis/` (`~/beam4pm`) — the OCEL engine layered on the
-  ex4pm runtime; beam4pm consumes this repo via `{:ash_ex4pm, "~> 26.10"}`.
+  ex4pm runtime; beam4pm consumes this repo via `{:ash_ex4pm, "~> 26.11"}`.

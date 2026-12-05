@@ -73,8 +73,11 @@ different Ash changes over it:
    the digest of the real consequence term
    (`%{resource, action, primary_key, changed}`, built in
    `consequence_term/2` in `lib/ash_ex4pm/changes/receipted_action.ex`).
-   A failed write becomes a `:blocked` outcome receipt, and idempotent
-   replay re-serves a sealed result without re-running the mutation.
+   A failed write becomes a `:blocked` outcome receipt, authority
+   admission runs before idempotency reservation/replay, idempotency
+   keys and fingerprints are scoped by `%{actor, tenant, authority}`,
+   and idempotent replay re-serves a sealed result without re-running
+   the mutation.
 
 The remaining boundary, disclosed rather than hidden: the receipt is
 sealed inside the `around_action` scope; a transactional commit failure
@@ -108,7 +111,7 @@ in `lib/ash_ex4pm/dsl.ex`).
 
 ## The evidence pack is generated, not hand-written
 
-26.10.3 vendors `ash-ex4pm-evidence-pack` from ggen-marketplace
+Since 26.10.3, `priv/ggen/vendor/` vendors `ash-ex4pm-evidence-pack` from ggen-marketplace
 (byte-identical copies of the ontology, 6 gates and 4 Tera templates,
 all sha256-locked in `priv/ggen/vendor/PACKS.lock.json`; provenance in
 `priv/ggen/vendor/provenance.ttl`) and renders a consumer pack at
@@ -124,7 +127,8 @@ evidence_court.exs` against the REAL ex4pm from `EX4PM_ROOT`) and the
 mix-test court `test/ash_ex4pm/evidence_pack_test.exs` (same
 invariants — fresh validates, digest stable, digest flips under tamper,
 duplicate digest, malformed refused — against the pinned
-`{:ex4pm, "== 26.10.1"}` hex dep).
+`{:ex4pm, "== 26.11.10", path: "../ex4pm", override: true}` dependency;
+`SWAP_TO_HEX_ON_RELEASE` in `mix.exs`).
 
 One runner caveat, stated in `priv/ggen/manifest.json`: the hex
 ggen_igniter dependency is EEx-only and must not actuate these Tera

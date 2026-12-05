@@ -1,41 +1,73 @@
 # TODO-FIX-AND-FINISH (ash_ex4pm)
 
-Standing: UNVERIFIED
+Standing: PARTIAL (reconciled against HEAD `16a3623`)
 
-Source: PROJECT-REVIEWS.md R4; re-read where marked confirmed.
+Source: PROJECT-REVIEWS.md R4; verified against `HEAD 16a3623`.
 
 ## Fix
 
-- HIGH `lib/ash_ex4pm/changes/receipted_action.ex:116-121` idempotent `{:replay, entry}` returns
-  sealed record before any authority check in this branch (confirmed read); store key and
-  fingerprint omitting actor/authority/tenant UNVERIFIED. Check: court where actor lacking
-  `:do` replaying a key is refused.
-- HIGH `mix.exs:75` `files:` includes `docs`; `docs/jira/` is untracked yet shipped by
-  `hex.publish` (confirmed). Check: `mix hex.build` file list excludes `docs/jira`.
-- MED version drift: `mix.exs:48` pins ex4pm 26.10.17; CHANGELOG claims sync (ex4pm now
-  `26.11.10` per review, UNVERIFIED). Check: pin matches ex4pm release.
-- MED `test/ash_ex4pm/evidence_court.exs` not `*_test.exs` (confirmed name): never runs.
-  Check: renamed, appears in `mix test` output.
-- MED stale `== 26.10.1` pin in README and 5 diataxis docs (UNVERIFIED).
-- LOW outcome-write failure labelled `:blocked` (`receipted_action.ex:292-313`); `:in_flight`
-  claim without TTL (`:122-130`); replay mismatch returned as success (`:222-234`);
-  `brce_gate.ex:85-95` no fallback clause; tautological `upgrade_contract_test.exs`,
-  `evidence_pack_test.exs`; sleeps in `call_log_bridge_test.exs:31,97` (all UNVERIFIED).
+- **FIXED (`16a3623`)** HIGH `lib/ash_ex4pm/changes/receipted_action.ex:141-145`:
+  `check_authority/2` now runs before `idempotency/5` reservation/replay, and
+  `idempotency_store_key/4` + `fingerprint/3` scope by `%{actor, tenant, authority}`
+  (`test/ash_ex4pm/receipted_action_test.exs:113-143`).
+- **FIXED (`4ea145f` / `mix.exs:86-89`)** HIGH `mix.exs`: `package()[:files]` lists
+  `docs/INDEX.md`, `docs/PRD-ARD-v26.10.2.md`, and `docs/diataxis` explicitly —
+  `docs/jira/` is not included in the Hex package file list.
+- **FIXED (`e06600d`, `2064930`)** MED version drift: `mix.exs:4,59` aligns
+  `ash_ex4pm` and `{:ex4pm, "== 26.11.10", path: "../ex4pm", override: true}`
+  with `CHANGELOG.md:45-57` and `upgrade_contract_test.exs:35-51`.
+- **OPEN (intentional standalone script)** MED `test/ash_ex4pm/evidence_court.exs`:
+  remains a standalone script (`mix.exs:16` sets
+  `test_ignore_filters: ["test/ash_ex4pm/evidence_court.exs"]`); the same
+  invariants run under `mix test` via `test/ash_ex4pm/evidence_pack_test.exs`.
+- **FIXED (`e06600d`, HEAD `16a3623` docs pass)** MED stale `== 26.10.1` / `26.10.x`
+  pins and version headers updated across `README.md`, `docs/INDEX.md`, and all
+  Diátaxis docs to `26.11.10` (preserving the sibling path-dep `SWAP_TO_HEX_ON_RELEASE`
+  note).
+- **MIXED** LOW items:
+  - **OPEN (`receipted_action.ex:460-482`)**: mutation exceptions/throws in
+    `local_execute/4` still write a `:blocked` outcome receipt (matching
+    `Ex4pm.Evidence.BRCE.execute/5`). Outcome receipt *store persistence* failure
+    (`:outcome_receipt_persistence_failed`) now retains the claim and refuses
+    typed (`{:retain, Refused}` at `receipted_action.ex:420-430`, `ff6e91b`).
+  - **FIXED (`ff6e91b`)**: `:in_flight` claim TTL (`:in_flight_ttl_ms`, default
+    `300_000`), caller `:DOWN` monitor, periodic `:reap` timer, and takeover on
+    expired `reserve` in `lib/ash_ex4pm/receipt_store/ets.ex:19-34,135-182`.
+  - **OPEN (`receipted_action.ex:146-147,333-345`)**: `replayed/1` records
+    `replay_verification: {:mismatch, refusal.code}` in metadata and still
+    returns `{:ok, ...}` rather than refusing on mismatch.
+  - **OPEN (`brce_gate.ex:102-112`)**: `Ex4pm.Evidence.BRCE.execute/4` `case`
+    still handles 3 shapes with no catch-all fallback clause.
+  - **PARTIALLY FIXED (`ff6e91b`, `2064930`)**: `upgrade_contract_test.exs`
+    pins `@ex4pm_tree_sha256` and tests `Ex4pm.Stream.Ingest`; `evidence_pack_test.exs`
+    adds canonical digest injectivity and `Ex4pm.OCEL.validate_envelope/1` tests
+    (its `:ex4pm_not_available` test at `:174-182` still checks source string +
+    `envelope/2`). `call_log_bridge_test.exs:38-41` uses a 5 ms `receive after`
+    poll loop in `await/2` (no bare `Process.sleep`).
 
 ## Finish
 
-- Add actor/authority/tenant to idempotency key + fingerprint, with court.
-- TTL for stuck in-flight claims. Check: expiry court.
+- **FIXED (`16a3623`)** Actor/authority/tenant added to idempotency key + fingerprint,
+  with regression tests (`test/ash_ex4pm/receipted_action_test.exs:113-143`).
+- **FIXED (`ff6e91b`)** TTL + caller monitor + reaper for stuck `:in_flight` claims,
+  with expiry tests (`test/ash_ex4pm/receipt_store_ets_test.exs`).
+- **OPEN** Decide/fix replay verification `{:mismatch, code}` handling in
+  `ReceiptedAction.replayed/1` and catch-all fallback in `BrceGate.change/3`.
 
 ## Commit hygiene
 
-- Untracked `docs/jira/v26.11.10/` (confirmed). Uncommitted: CHANGELOG.md, mix.exs, mix.lock,
-  `priv/ggen/vendor/{PACKS.lock.json,provenance.ttl}`, two tests. Check: `git status` clean.
+- Resolved at `HEAD 16a3623`: `git status --short -uall` clean prior to this doc
+  update. (`docs/jira/v26.11.10/`, `CHANGELOG.md`, `mix.exs`, `mix.lock`,
+  `priv/ggen/vendor/`, tests committed across `f5484db`..`16a3623`.)
 
 ## Decide
 
-- Prune `docs/jira` from package `files:` vs keep.
-- Pin ex4pm to 26.11.10 or hold 26.10.17.
+- **RESOLVED (`4ea145f` / `mix.exs:86-89`)** `docs/jira` is excluded from package
+  `files:`.
+- **RESOLVED (`e06600d`, `2064930`)** `mix.exs:59` pins
+  `{:ex4pm, "== 26.11.10", path: "../ex4pm", override: true}` (`SWAP_TO_HEX_ON_RELEASE`).
+- **OPEN** Whether to convert `test/ash_ex4pm/evidence_court.exs` to `*_test.exs`
+  or keep it as a standalone `elixir` court alongside `evidence_pack_test.exs`.
 
 ## Reuse
 

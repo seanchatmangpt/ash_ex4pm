@@ -1,6 +1,6 @@
 # Reference: AshEx4pm public API
 
-Version 26.10.3. Every entry verified against `lib/`. Paths are
+Version 26.11.10. Every entry verified against `lib/`. Paths are
 repo-relative to the ash_ex4pm checkout.
 
 ## Extension and registry (`lib/ash_ex4pm.ex`)
@@ -96,14 +96,22 @@ ingest only; synchronous on the caller's process.
 - `AshEx4pm.Changes.ReceiptedAction` — receipted DO, outermost
   prepended `around_action`; options `:operation` (required; `:local` =
   authority-free), `:idempotency_key`, `:expected_subject`,
-  `:authority_from`, `:store`, `:evidence_store`. Helpers:
-  `subject_hash/2`, `receipt/1`.
+  `:subject_unreadable` (`:identity_only` default, or `:refuse`),
+  `:authority_from`, `:store`, `:evidence_store`. Checks authority
+  before idempotency reservation/replay and scopes store keys and
+  fingerprints by `%{actor, tenant, authority}`. Helpers:
+  `subject_hash/2`, `identity_subject_hash/2`, `receipt/1`.
 - `AshEx4pm.Errors.Refused` — refusals raised by `ReceiptedAction`
   (class `:forbidden`), reasons `{:authority_refused, code}`,
   `{:idempotency_conflict, key}`, `{:idempotency_in_flight, key}`,
   `{:stale_subject, expected, actual}`,
-  `{:receipt_store_unavailable, store}`
-  (`lib/ash_ex4pm/errors/refused.ex`).
+  `{:subject_unreadable, :forbidden | :not_found | error_module}`,
+  `{:receipt_store_unavailable, store}`,
+  `{:receipt_store_error, store, reason}`,
+  `{:receipt_seal_failed, reason}`, `{:receipt_persistence_failed, code}`,
+  `{:mutation_failed, other}`
+  (`lib/ash_ex4pm/errors/refused.ex`,
+  `lib/ash_ex4pm/changes/receipted_action.ex`).
 
 ## Analytical runs (`lib/ash_ex4pm/engine_run.ex`)
 
@@ -167,23 +175,33 @@ emitter row `AshEx4pm.EngineRun` / `:conform`, namespace
   (real `Ex4pm.Stream.Ingest.ingest_envelope/2` + opt-in broadcaster via
   app env `:ash_ex4pm, :broadcaster`), `activities/1`. With ex4pm
   absent: `{:error, %{reason: :unsupported, detail: :ex4pm_not_available}}`.
-- `AshEx4pm.Evidence.RealtimeBridge` — GenServer seam;
+- `AshEx4pm.Evidence.RealtimeBridge` — GenServer owning a `:protected`
+  `:ordered_set` ETS ring buffer (`:ash_ex4pm_evidence_ring`);
   `start_link/1` (opt `:capacity`, default app env
-  `:ash_ex4pm, :bridge_capacity` else 10_000), `push/1`,
-  `drain/0` (oldest-first, clears), `size/0`, `capacity/0`. Drop-oldest
-  overflow, 50 ms tick.
+  `:ash_ex4pm, :bridge_capacity` else 10_000), `push/1` (serialized
+  through owner, evicts via `select_delete`), `drain/0` (oldest-first,
+  clears; both return `{:error, :bridge_not_running}` when down),
+  `size/0` (`0` when down), `capacity/0`.
 - `AshEx4pm.CallLogBridge` (`lib/ash_ex4pm/call_log_bridge.ex`) —
   bridges `Ex4pm.Engine.CallLog` telemetry into ingest; `start_link/1`
   (opts `:name`, `:limit` default 100), `calls/1`, `stats/1`,
   `store/1`, `correlate/2`, `ingest/2`. Not started automatically.
 
-## Receipt stores (`lib/ash_ex4pm/receipt_store.ex`, `receipt_store/ets.ex`)
+## Receipt stores and supervision (`lib/ash_ex4pm/receipt_store.ex`, `receipt_store/ets.ex`, `supervisor.ex`)
 
-`AshEx4pm.ReceiptStore` behaviour: `reserve/2`, `seal/2`, `release/1`.
-Built-in `AshEx4pm.ReceiptStore.Ets` (GenServer, named public ETS
-table, atomic `:ets.insert_new/2` reservation). Add to a supervision
-tree; when down, callbacks return
-`{:error, :receipt_store_unavailable}`.
+`AshEx4pm.ReceiptStore` behaviour: `reserve/2`, `seal/2`, `release/2`
+(key, fingerprint — only releases an `:in_flight` row with that
+fingerprint). Built-in `AshEx4pm.ReceiptStore.Ets` is a GenServer owning
+a `:protected` ETS table named after `:name` (default
+`AshEx4pm.ReceiptStore.Ets`); all mutations (`reserve/2,3`, `seal/2,3`,
+`release/2,3`) are serialized through the owner, with compare-and-swap
+`seal` (`{:error, :seal_conflict}` otherwise) and in-flight TTL expiry
+(`:in_flight_ttl_ms` / app env `:receipt_in_flight_ttl_ms` default
+`300_000`, caller `:DOWN` monitor, periodic `:reap_interval_ms` reaper,
+takeover on expired `reserve`; sealed rows never expire). Add
+`AshEx4pm.Supervisor` (or `AshEx4pm.ReceiptStore.Ets`) to a supervision
+tree; when down, `reserve`/`seal` return
+`{:error, :receipt_store_unavailable}` (`release` always returns `:ok`).
 
 ## Calculations, run-engine change, errors
 

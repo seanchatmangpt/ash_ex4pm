@@ -3,14 +3,17 @@
 AshEx4pm binds to the ex4pm process-intelligence engine through three
 distinct layers. This page maps each layer to the files that implement it.
 
-## Layer 1 — Core engine (exact-pinned Hex dependency)
+## Layer 1 — Core engine (exact-pinned sibling path dependency)
 
-`mix.exs:52` pins `{:ex4pm, "== 26.10.1"}` — an exact pin, not a
-range. The pin exists because ex4pm's third CalVer component carries
-contract changes: each release's CHANGELOG declares its public contract
-(`mix.exs:48-51`). The dependency also ships its ontology in the Hex
-package (`priv/ontology/ex4pm.ttl`), which this repo re-queries rather
-than forking a second copy, avoiding two-repo drift (`mix.exs:54-61`).
+`mix.exs:59` pins `{:ex4pm, "== 26.11.10", path: "../ex4pm", override: true}`
+— an exact pin, not a range (`SWAP_TO_HEX_ON_RELEASE` once `ex4pm` 26.11.10
+is published on Hex; `test/ash_ex4pm/upgrade_contract_test.exs` pins a
+content digest of `../ex4pm` in place of a Hex lock checksum). The pin
+exists because ex4pm's third CalVer component carries contract changes:
+each release's CHANGELOG declares its public contract (`mix.exs:52-58`).
+The dependency also ships its ontology in its `priv/` tree
+(`priv/ontology/ex4pm.ttl`), which this repo re-queries rather than
+forking a second copy, avoiding two-repo drift (`mix.exs:63-68`).
 
 Upstream documentation: the ex4pm repo's own Diátaxis reference
 (see `docs/diataxis/index.md`, "Canonical upstream documentation").
@@ -43,17 +46,18 @@ real Reactor steps, real `:telemetry` attach, no mocks.
 `ash_ex4pm/1` wire envelope and admits them through the real ex4pm
 functions `Ex4pm.OCEL.validate_envelope/1` and
 `Ex4pm.Stream.Ingest.ingest_envelope/2`
-(`lib/ash_ex4pm/evidence/ex4pm_adapter.ex:3-7`).
+(`lib/ash_ex4pm/evidence/ex4pm_adapter.ex:4-5,49-66`).
 
 Guarded: when ex4pm is not loadable, every call returns
 `{:error, %{reason: :unsupported, detail: :ex4pm_not_available}}`
-(`lib/ash_ex4pm/evidence/ex4pm_adapter.ex:9-11,17-19`).
+(`lib/ash_ex4pm/evidence/ex4pm_adapter.ex:7-8,52,68,177`).
 
 Realtime fan-out is opt-in via app env `:ash_ex4pm` key `:broadcaster`;
 the ring-buffer bridge is `AshEx4pm.Evidence.RealtimeBridge`
-(`lib/ash_ex4pm/evidence/realtime_bridge.ex:1`), an ETS ring buffer
-GenServer with `push/1`, `drain/0`, `size/0`, `capacity/0`
-(`lib/ash_ex4pm/evidence/realtime_bridge.ex:34,88,97,100`).
+(`lib/ash_ex4pm/evidence/realtime_bridge.ex:1`), a GenServer owning a
+`:protected` `:ordered_set` ETS ring buffer with `push/1`, `drain/0`,
+`size/0`, `capacity/0`
+(`lib/ash_ex4pm/evidence/realtime_bridge.ex:40,47,51,63`).
 
 ## Layer 3 — WASM embedding path (external sibling)
 
