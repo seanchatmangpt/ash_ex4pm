@@ -114,11 +114,36 @@ defmodule AshEx4pm.ReceiptStoreEtsTest do
 
   test "concurrent reserve yields exactly one :reserved" do
     k = key()
+    parent = self()
 
+    tasks =
+      for _ <- 1..50 do
+        Task.async(fn ->
+          receive do
+            :go -> :ok
+          end
+
+          res = Ets.reserve(k, "fp")
+          send(parent, {:reserved_attempt, self(), res})
+
+          receive do
+            :done -> res
+          end
+        end)
+      end
+
+    Enum.each(tasks, &send(&1.pid, :go))
+
+    # Keep all claimants alive until every concurrent reserve attempt has
+    # returned so a winning task exiting cannot fire {:DOWN} reap mid-race.
     results =
-      1..50
-      |> Enum.map(fn _ -> Task.async(fn -> Ets.reserve(k, "fp") end) end)
-      |> Task.await_many(5_000)
+      for %{pid: pid} <- tasks do
+        assert_receive {:reserved_attempt, ^pid, res}, 5_000
+        res
+      end
+
+    Enum.each(tasks, &send(&1.pid, :done))
+    assert Task.await_many(tasks, 5_000) == results
 
     assert Enum.count(results, &(&1 == :reserved)) == 1
     assert Enum.all?(results -- [:reserved], &(&1 == {:in_flight, "fp"}))
