@@ -105,7 +105,9 @@ defmodule AshEx4pm.WasmEngineTest do
   alias AshEx4pm.Test.WasmProbe
 
   setup do
-    {:ok, transports} = Ex4pmEngine.Wasm.RealTransport.all_transports(@artifact)
+    {:ok, transports} =
+      Ex4pmEngine.Wasm.RealTransport.all_transports(System.fetch_env!("WASM4PM_EX4PM_WASM"))
+
     {:ok, engine_opts: transports}
   end
 
@@ -148,7 +150,7 @@ defmodule AshEx4pm.WasmEngineTest do
     assert result.standing == :alive
     assert result.value["activities"] |> Enum.sort() == ["x", "y"]
 
-    {:ok, bytes} = File.read(@artifact)
+    {:ok, bytes} = File.read(System.fetch_env!("WASM4PM_EX4PM_WASM"))
     expected_hash = Ex4pm.Core.Hash.digest(bytes)
     inspected = inspect(result.evidence)
     assert inspected =~ expected_hash

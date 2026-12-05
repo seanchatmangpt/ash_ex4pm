@@ -10,18 +10,44 @@ defmodule AshEx4pm.UpgradeContractTest do
     refute Code.ensure_loaded?(AshEx4pm.Ferroplan)
   end
 
-  test "release 26.10.17 contract: @version, exact ex4pm pin, lock checksum, changelog entry" do
+  @ex4pm_path Path.expand("../ex4pm", File.cwd!())
+  # sha256 over sorted {relpath, bytes} of ../ex4pm: mix.exs + lib/** + priv/**
+  @ex4pm_tree_sha256 "b5c29ea4844a9ac9bb67d4463752cc06933e560507116c21e382ae11082436d4"
+
+  defp tree_digest(root) do
+    globbed =
+      root
+      |> Path.join("{lib,priv}/**/*")
+      |> Path.wildcard(match_dot: true)
+      |> Enum.map(&Path.relative_to(&1, root))
+
+    (["mix.exs"] ++ globbed)
+    |> Enum.filter(&File.regular?(Path.join(root, &1)))
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.reduce(:crypto.hash_init(:sha256), fn rel, acc ->
+      :crypto.hash_update(acc, [rel, 0, File.read!(Path.join(root, rel)), 0])
+    end)
+    |> :crypto.hash_final()
+    |> Base.encode16(case: :lower)
+  end
+
+  test "release 26.11.10 contract: @version, exact ex4pm pin, path-dep digest, changelog entry" do
     mix_exs = File.read!("mix.exs")
 
-    assert mix_exs =~ ~s(@version "26.10.17")
-    assert mix_exs =~ ~s({:ex4pm, "== 26.10.17"})
+    assert mix_exs =~ ~s(@version "26.11.10")
+    assert mix_exs =~ ~s({:ex4pm, "== 26.11.10", path: "../ex4pm", override: true})
 
-    lock = File.read!("mix.lock")
+    # A path dep cannot carry a Hex checksum; a stale hex line would be a false claim.
+    refute File.read!("mix.lock") =~ ~s("ex4pm":)
 
-    assert lock =~
-             ~s("ex4pm": {:hex, :ex4pm, "26.10.17", "53bafd580e19e3624295e89612cce1df82be0dfccf214924e6b6481008a16e7e")
+    # Replacement for the lock checksum: declared + loaded version and a content
+    # digest of the tree actually compiled.
+    assert File.read!(Path.join(@ex4pm_path, "mix.exs")) =~ ~s(@version "26.11.10")
+    assert Application.spec(:ex4pm, :vsn) == ~c"26.11.10"
+    assert tree_digest(@ex4pm_path) == @ex4pm_tree_sha256
 
-    assert File.read!("CHANGELOG.md") =~ "## [26.10.17] - 2026-10-18"
+    assert File.read!("CHANGELOG.md") =~ "## [26.11.10] - 2026-11-25"
   end
 
   test "re-ingesting a byte-identical envelope is ignored with the original receipt hash" do

@@ -232,6 +232,30 @@ defmodule AshEx4pmTest do
                  case: :lower
                )
 
+    # Negative controls: changing exactly one input component changes the id.
+    rid = to_string(order.id)
+    base = AshEx4pm.Notifier.event_id(Order, activity, rid, fixed_timestamp)
+
+    refute base == AshEx4pm.Notifier.event_id(AshEx4pm.Activity, activity, rid, fixed_timestamp)
+
+    refute base ==
+             AshEx4pm.Notifier.event_id(
+               Order,
+               %{activity | name: :order_other},
+               rid,
+               fixed_timestamp
+             )
+
+    refute base == AshEx4pm.Notifier.event_id(Order, activity, rid <> "x", fixed_timestamp)
+
+    refute base ==
+             AshEx4pm.Notifier.event_id(
+               Order,
+               activity,
+               rid,
+               DateTime.add(fixed_timestamp, 1, :second)
+             )
+
     # Restart-stability: nothing here reads any process/VM-local counter
     # state (no System.unique_integer/1 call anywhere in event_id/2), so
     # this id is reproducible identically on a freshly-booted BEAM node --

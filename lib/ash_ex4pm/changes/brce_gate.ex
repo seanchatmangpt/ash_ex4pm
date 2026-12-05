@@ -45,12 +45,29 @@ defmodule AshEx4pm.Changes.BrceGate do
 
   ## Subject hash
 
-  `subject_hash/2` includes the changeset's real primary key (for
-  update/destroy) and real attribute changes (for create) alongside
-  resource+operation, so concurrent/different real changesets of the
-  same resource+operation get distinguishable subject hashes in
-  `Ex4pm.Evidence.Store` rather than collapsing into one identical
-  audit subject.
+  `subject_hash/2` = `Ex4pm.Core.Hash.digest(%{base, operation, intent})`:
+
+    * `base` -- `AshEx4pm.Changes.ReceiptedAction.subject_hash(resource, nil)`
+      for create; `ReceiptedAction.identity_subject_hash(resource, pk)` for
+      update/destroy (resource + primary key, no persisted state);
+    * `operation` -- the BRCE operation name;
+    * `intent` -- `visible_intent/1`: the changeset's attribute writes minus
+      the protected set, minus primary keys on create, minus defaulted
+      attributes the caller did not supply.
+
+  The protected set (`protected_fields/1`) is computed statically from the
+  resource, never from the actor, so the hash is actor-independent: a
+  non-public attribute, a `sensitive?` attribute, or any attribute whose
+  compiled field-policy expression is not statically `true` (so an explicit
+  gating `field_policy` or a restrictive `field_policy :*` protects its
+  fields, while an unconditional `field_policy :* do authorize_if always() end`
+  catch-all leaves unconstrained fields visible) never influences the hash.
+  Concurrent changesets of the same resource+operation with different
+  visible intent, or against different records, still get distinguishable
+  subjects in `Ex4pm.Evidence.Store`.
+
+  The hash values differ from releases before this change
+  (`ReceiptedAction` hashes are unchanged).
 
   ## Scope limitation -- and the receipted path that closes it
 
@@ -98,26 +115,101 @@ defmodule AshEx4pm.Changes.BrceGate do
     )
   end
 
-  # Include the changeset's actual per-record identity in the subject hash so
-  # that concurrent/different real changesets of the same resource+operation
-  # get distinguishable subject hashes -- resource+operation alone collapses
-  # every concurrent create into one identical subject, losing per-record
-  # traceability in Ex4pm.Evidence.Store.get_by_subject/2. For update/destroy
-  # the real primary key (already present on changeset.data) disambiguates by
-  # actual record; for create (no persisted id yet) the real attribute
-  # changes being admitted disambiguate concurrent creates with different
-  # data. Both are included unconditionally so a create that later becomes
-  # identifiable by primary key doesn't have to change shape.
-  defp subject_hash(changeset, operation) do
-    primary_key = Ash.Resource.Info.primary_key(changeset.resource)
-    primary_key_values = Map.new(primary_key, fn key -> {key, Map.get(changeset.data, key)} end)
+  # Subject = digest(%{base, operation, intent}); see the moduledoc "Subject
+  # hash" section. The protected set is computed statically from the resource
+  # (never from the actor), so the hash is actor-independent.
+  @doc false
+  def subject_hash(changeset, operation) do
+    resource = changeset.resource
+
+    base =
+      case changeset.action_type do
+        :create ->
+          AshEx4pm.Changes.ReceiptedAction.subject_hash(resource, nil)
+
+        _ ->
+          primary_key = Ash.Resource.Info.primary_key(resource)
+          pk_values = Map.new(primary_key, fn key -> {key, Map.get(changeset.data, key)} end)
+          AshEx4pm.Changes.ReceiptedAction.identity_subject_hash(resource, pk_values)
+      end
 
     Ex4pm.Core.Hash.digest(%{
-      resource: changeset.resource,
+      base: base,
       operation: operation,
-      primary_key: primary_key_values,
-      attributes: changeset.attributes
+      intent: visible_intent(changeset)
     })
+  end
+
+  @doc """
+  Attributes the changeset is about to write that may enter the subject hash:
+  `changeset.attributes` minus the protected set, minus primary-key attributes
+  on create, minus attributes that carry a `default`/`update_default` and were
+  not supplied by the caller (atom or string key in `changeset.params`, or an
+  argument of that name) -- i.e. values the framework generated, not intent.
+  """
+  @spec visible_intent(Ash.Changeset.t()) :: map()
+  def visible_intent(changeset) do
+    resource = changeset.resource
+    protected = protected_fields(resource)
+    pk = Ash.Resource.Info.primary_key(resource)
+
+    attrs_by_name =
+      resource |> Ash.Resource.Info.attributes() |> Map.new(&{&1.name, &1})
+
+    Map.filter(changeset.attributes, fn {name, _value} ->
+      attr = Map.get(attrs_by_name, name)
+
+      not MapSet.member?(protected, name) and
+        not (changeset.action_type == :create and name in pk) and
+        not (defaulted?(attr) and not supplied?(changeset, name))
+    end)
+  end
+
+  @doc """
+  Static protected attribute set: non-public, `sensitive?`, or gated by a
+  field policy whose simplified policy expression is not unconditionally
+  `true`. Fail closed: a protected attribute never influences the hash.
+  """
+  @spec protected_fields(module()) :: MapSet.t(atom())
+  def protected_fields(resource) do
+    attributes = Ash.Resource.Info.attributes(resource)
+    expressions = Ash.Policy.Info.field_policy_expressions(resource)
+
+    attributes
+    |> Enum.filter(fn attr ->
+      attr.public? != true or attr.sensitive? == true or
+        field_policy_protected?(resource, attr.name, expressions)
+    end)
+    |> MapSet.new(& &1.name)
+  end
+
+  defp field_policy_protected?(resource, field, expressions) do
+    case Ash.Policy.Info.field_policies_for_field(resource, field) do
+      nil ->
+        false
+
+      [] ->
+        false
+
+      policies ->
+        expr =
+          Map.get_lazy(expressions, policies, fn ->
+            Ash.Policy.Policy.expression(policies, %{resource: resource})
+          end)
+
+        expr != true
+    end
+  end
+
+  defp defaulted?(nil), do: false
+  defp defaulted?(attr), do: attr.default != nil or Map.get(attr, :update_default) != nil
+
+  defp supplied?(changeset, name) do
+    string = Atom.to_string(name)
+    params = changeset.params || %{}
+
+    Map.has_key?(params, name) or Map.has_key?(params, string) or
+      Map.has_key?(changeset.arguments || %{}, name)
   end
 
   @doc false

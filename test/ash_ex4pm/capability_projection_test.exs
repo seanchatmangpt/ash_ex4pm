@@ -93,11 +93,12 @@ defmodule AshEx4pm.CapabilityProjectionTest do
     end
 
     test "project/3 over the real artifact is admitted with the real sha256" do
-      {:ok, transports} = Ex4pmEngine.Wasm.RealTransport.all_transports(@artifact)
+      artifact = System.fetch_env!("WASM4PM_EX4PM_WASM")
+      {:ok, transports} = Ex4pmEngine.Wasm.RealTransport.all_transports(artifact)
       p = P.project(:discover, %{traces: [["a", "b", "c"]]}, transports)
       assert p.admitted
       assert p.standing == :alive
-      assert p.artifact_sha256 == Ex4pm.Core.Hash.digest(File.read!(@artifact))
+      assert p.artifact_sha256 == Ex4pm.Core.Hash.digest(File.read!(artifact))
     end
   end
 end
