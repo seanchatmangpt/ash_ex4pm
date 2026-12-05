@@ -39,7 +39,8 @@ README carry every capability detail.
 
 ## Product and architecture record
 
-- [v26.10.2 PRD/ARD](PRD-ARD-v26.10.2.md)
+- [v26.10.2 PRD/ARD](PRD-ARD-v26.10.2.md) — design record written at v26.10.2;
+  current package version is 26.11.10 (pins ex4pm `== 26.11.10`)
 
 ## Ownership rule
 

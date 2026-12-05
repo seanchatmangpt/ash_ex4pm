@@ -4,6 +4,58 @@ All notable changes to `ash_ex4pm` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- **ReceiptedAction `:state` subject hash excludes non-public and `sensitive?` attributes**
+  even when the actor can read them (same attribute rule as `BrceGate.protected_fields/1`'s
+  static part); a hidden secret can no longer alter the subject. Public attributes still do.
+
+- **BrceGate subject hash values change** (V2611-142): subject is now
+  `digest(%{base, operation, intent})` where `base` is
+  `ReceiptedAction.subject_hash(resource, nil)` (create) or
+  `ReceiptedAction.identity_subject_hash(resource, pk)` (update/destroy) and `intent` is
+  `BrceGate.visible_intent/1` (attribute writes minus the static protected set, minus
+  create primary keys, minus unsupplied defaulted attributes). The protected set
+  (`BrceGate.protected_fields/1`) covers non-public, `sensitive?`, explicitly
+  field-policied attributes, and every non-pk attribute under a `:*` field policy. The
+  hash is actor-independent. `ReceiptedAction` hashes are unchanged.
+- `AshEx4pm.ReceiptStore.release/1` is now `release/2` (key, fingerprint): only an
+  in-flight row with that fingerprint is released.
+- `ReceiptedAction` returns a typed refusal (`{:receipt_seal_failed, reason}`,
+  `{:receipt_store_error, store, reason}`) instead of an unsealed success when the
+  receipt store seal/reserve fails.
+- `ReceiptStore.Ets`: table named after the server (`:name`), rows
+  `{key, state, deadline_ms, mon_ref}`, in-flight TTL (`:in_flight_ttl_ms`, app env
+  `:receipt_in_flight_ttl_ms`, default 300_000) with caller monitor, reaper
+  (`:reap_interval_ms`) and takeover on reserve; server-name arity variants. The dead
+  `:reserve_contended` path is removed.
+- `RealtimeBridge`: table is `:protected`; `push/1` and `drain/0` go through the owner;
+  eviction is one `select_delete`; `drain/0` returns `{:error, :bridge_not_running}` when
+  not running; `size/0` returns 0 when not running.
+- `ProcessEvidence.digest/1` canonical form is type-tagged (injective); digest values
+  change; pids/refs/funs/ports/improper lists raise `ArgumentError`.
+
+### Added
+
+- `AshEx4pm.Supervisor` (documented for consumers' trees; no `mod:` added).
+- `:jason` dependency and `:crypto` in `extra_applications`.
+
+## [26.11.10] - 2026-11-25
+
+Fleet release v26.11.10:
+- Upgraded `ex4pm` to `== 26.11.10`, consumed as sibling path dep `../ex4pm` (not yet on
+  Hex). No Hex checksum exists for a path dep; the stale `mix.lock` hex entry for 26.10.17
+  is removed.
+- `test/ash_ex4pm/upgrade_contract_test.exs` pins a sha256 content digest of the `../ex4pm`
+  tree (mix.exs, lib, priv) in place of the lock checksum.
+- Synchronized release version across `ex4pm` and `ash_ex4pm`.
+
+### Public contract
+
+- Ash action surfaces and receipt shapes: UNCHANGED.
+
 ## [26.10.17] - 2026-10-18
  
 Fleet release v26.10.17:

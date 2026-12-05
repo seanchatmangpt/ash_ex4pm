@@ -29,6 +29,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # mix.exs declares {:ex4pm, path: "../ex4pm"} (SWAP_TO_HEX_ON_RELEASE).
+      # actions/checkout cannot write outside the workspace, so the sibling
+      # checkout is a plain clone into ../ex4pm (default branch, like siblings).
+      - name: Check out sibling ex4pm into ../ex4pm
+        run: |
+          git clone --depth 1 --branch v26.11.10 https://github.com/seanchatmangpt/ex4pm.git "${GITHUB_WORKSPACE}/../ex4pm"
+          grep -n '@version "26.11.10"' "${GITHUB_WORKSPACE}/../ex4pm/mix.exs"
+
       - uses: erlef/setup-beam@v1
         with:
           otp-version: ${{ matrix.otp }}

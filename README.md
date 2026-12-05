@@ -29,15 +29,16 @@ does not mean it is ALIVE, authorized, or allowed to perform DO.
 ~~~elixir
 def deps do
   [
-    {:ash_ex4pm, "~> 26.10"}
+    {:ash_ex4pm, "~> 26.11"}
   ]
 end
 ~~~
 
-AshEx4pm 26.10.2 continues to pin the published ex4pm 26.10.1 contract exactly:
+AshEx4pm currently pins ex4pm 26.11.10 exactly, as a sibling path dependency
+(SWAP_TO_HEX_ON_RELEASE; see mix.exs):
 
 ~~~elixir
-{:ex4pm, "== 26.10.1"}
+{:ex4pm, "== 26.11.10", path: "../ex4pm", override: true}
 ~~~
 
 The patch component of ex4pm's CalVer is contract-bearing, so this project does
@@ -93,7 +94,8 @@ already-committed Ash action.
 
 ## Capability discovery
 
-v26.10.2 adds a machine-readable projection registry:
+Since v26.10.2 (current package version 26.11.10), AshEx4pm ships a
+machine-readable projection registry:
 
 ~~~elixir
 AshEx4pm.capabilities()
@@ -223,7 +225,7 @@ No alternate wasm or planner semantics are implemented in AshEx4pm.
 ## Verification
 
 The repository CI runs mix verify: formatting, warnings-as-errors compilation,
-and the real test suite. v26.10.2 also tests the capability registry for unique
+and the real test suite. Since v26.10.2 the suite also tests the capability registry for unique
 IDs, real exported projection functions, documentation coverage, and the
 planner/DO separation.
 
