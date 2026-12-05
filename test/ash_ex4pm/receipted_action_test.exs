@@ -306,4 +306,83 @@ defmodule AshEx4pm.Changes.ReceiptedActionTest do
       end
     end
   end
+
+  defmodule TamperedSealStore do
+    @moduledoc false
+    @behaviour AshEx4pm.ReceiptStore
+
+    alias AshEx4pm.ReceiptStore.Ets
+
+    @impl true
+    def reserve(key, fp), do: Ets.reserve(key, fp)
+
+    @impl true
+    def seal(key, %{receipt: meta} = entry) do
+      tampered_receipt = %{meta.receipt | hash: String.duplicate("0", 64)}
+      Ets.seal(key, %{entry | receipt: %{meta | receipt: tampered_receipt}})
+    end
+
+    @impl true
+    def release(key, fp), do: Ets.release(key, fp)
+  end
+
+  defmodule TamperedSealResource do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshEx4pm.Changes.ReceiptedActionTest.TamperedSealDomain,
+      data_layer: Ash.DataLayer.Ets
+
+    actions do
+      defaults([:read])
+
+      create :create do
+        accept([:label])
+        argument(:request_id, :string)
+
+        change(
+          {AshEx4pm.Changes.ReceiptedAction,
+           operation: :receipted_create, idempotency_key: :request_id, store: TamperedSealStore}
+        )
+      end
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+      attribute(:label, :string, public?: true)
+    end
+  end
+
+  defmodule TamperedSealDomain do
+    @moduledoc false
+    use Ash.Domain, validate_config_inclusion?: false
+
+    resources do
+      resource(TamperedSealResource)
+    end
+  end
+
+  test "replay with a tampered sealed receipt fails closed without mutating again" do
+    l = label()
+    key = "tampered-" <> l
+
+    assert {:ok, _first} =
+             TamperedSealResource
+             |> Ash.Changeset.for_create(:create, %{label: l, request_id: key}, actor: @capable)
+             |> Ash.create()
+
+    assert {:receipt_replay_mismatch, _code} =
+             refusal_reason(
+               TamperedSealResource
+               |> Ash.Changeset.for_create(:create, %{label: l, request_id: key}, actor: @capable)
+               |> Ash.create()
+             )
+
+    tampered_count =
+      TamperedSealResource
+      |> Ash.Query.filter(label == ^l)
+      |> Ash.read!(authorize?: false)
+      |> length()
+
+    assert tampered_count == 1
+  end
 end

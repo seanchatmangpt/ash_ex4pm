@@ -42,8 +42,8 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
   (`:fresh | :known_replay`), `standing`, `receipt` (the
   `%Ex4pm.Evidence.Receipt{phase: :outcome}`), `receipt_hash`,
   `pending_hash`, `idempotency_key`, `fingerprint`, and on replay
-  `replay_verification` (`Ex4pm.Evidence.Replay.verify/1` of the sealed
-  receipt).
+  `replay_verification: :match` (`Ex4pm.Evidence.Replay.verify/1` failure
+  is refused `{:receipt_replay_mismatch, code}`).
 
   Refusals are `AshEx4pm.Errors.Refused` (class `:forbidden`) with a typed
   `reason`.
@@ -144,7 +144,9 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
          {:ok, idem} <- idempotency(changeset, opts, operation, authority, store) do
       case idem do
         {:replay, entry} ->
-          {:ok, replayed(entry), changeset, %{notifications: []}}
+          with {:ok, result} <- replayed(entry) do
+            {:ok, result, changeset, %{notifications: []}}
+          end
 
         claim ->
           # Exactly-once release: the try wraps only execute/7, so a raise
@@ -331,17 +333,24 @@ defmodule AshEx4pm.Changes.ReceiptedAction do
   defp release(_claim, _store), do: :ok
 
   defp replayed(%{result: result, receipt: meta}) do
-    verification =
-      case Replay.verify(meta.receipt) do
-        {:ok, %{replay: :match}} -> :match
-        {:error, refusal} -> {:mismatch, refusal.code}
-      end
+    case Replay.verify(meta.receipt) do
+      {:ok, %{replay: :match}} ->
+        replayed_result =
+          Ash.Resource.put_metadata(
+            result,
+            @metadata_key,
+            Map.merge(meta, %{replay: :known_replay, replay_verification: :match})
+          )
 
-    Ash.Resource.put_metadata(
-      result,
-      @metadata_key,
-      Map.merge(meta, %{replay: :known_replay, replay_verification: verification})
-    )
+        {:ok, replayed_result}
+
+      {:error, %Ex4pm.Refusal{} = refusal} ->
+        {:error,
+         Refused.exception(reason: {:receipt_replay_mismatch, refusal.code}, refusal: refusal)}
+
+      other ->
+        refuse({:receipt_replay_mismatch, other})
+    end
   end
 
   # -- DO --------------------------------------------------------------------

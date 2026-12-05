@@ -123,6 +123,7 @@ All refusals surface as `AshEx4pm.Errors.Refused` (class `:forbidden`):
 - `{:stale_subject, expected, actual}` — expected subject mismatch (or `:identity_only` subject)
 - `{:subject_unreadable, :forbidden | :not_found | error_module}`
 - `{:receipt_store_unavailable, store}` — idempotency ledger not running
+- `{:receipt_replay_mismatch, code}` — sealed replay receipt failed integrity verification
 - `{:receipt_store_error, store, reason}` — unexpected store reserve error
 - `{:receipt_seal_failed, reason}` — mutation ran, but `store.seal/2` failed (claim released)
 - `{:receipt_persistence_failed, code}` — `:pending_receipt_persistence_failed` (before mutation) or `:outcome_receipt_persistence_failed` (after mutation; claim retained)

@@ -109,6 +109,12 @@ defmodule AshEx4pm.Changes.BrceGate do
           {:error, %{error: _error, receipt: receipt}} ->
             Ash.Changeset.put_context(changeset, :ash_ex4pm_brce_receipt, receipt)
             |> Ash.Changeset.add_error(field: :base, message: "BRCE-gated operation failed")
+
+          other ->
+            Ash.Changeset.add_error(changeset,
+              field: :base,
+              message: "BRCE gate refused: #{inspect(other)}"
+            )
         end
       end,
       prepend?: true

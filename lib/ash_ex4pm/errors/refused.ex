@@ -11,6 +11,8 @@ defmodule AshEx4pm.Errors.Refused do
     * `{:stale_subject, expected, actual}` -- caller's expected subject hash
       does not match the persisted subject
     * `{:receipt_store_unavailable, store}` -- idempotency ledger not running
+    * `{:receipt_replay_mismatch, code}` -- sealed replay receipt failed integrity
+      verification (`Ex4pm.Evidence.Replay.verify/1`)
   """
   use Splode.Error, fields: [:reason, :refusal], class: :forbidden
 

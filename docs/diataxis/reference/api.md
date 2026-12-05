@@ -107,6 +107,7 @@ ingest only; synchronous on the caller's process.
   `{:stale_subject, expected, actual}`,
   `{:subject_unreadable, :forbidden | :not_found | error_module}`,
   `{:receipt_store_unavailable, store}`,
+  `{:receipt_replay_mismatch, code}`,
   `{:receipt_store_error, store, reason}`,
   `{:receipt_seal_failed, reason}`, `{:receipt_persistence_failed, code}`,
   `{:mutation_failed, other}`
